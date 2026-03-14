@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TAS GOLF: 理論上の最適解</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script type="importmap">
+    {
+      "imports": {
+        "react": "https://esm.sh/react@18.2.0",
+        "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+        "lucide-react": "https://esm.sh/lucide-react@0.460.0?external=react"
+      }
+    }
+  </script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Noto+Sans+JP:wght@400;500;700;900&display=swap');
+    
+    :root {
+      --bg-deep: #f8fafc;
+      --bg-card: #ffffff;
+      --accent: #059669;
+      --text-main: #0f172a;
+      --slate-muted: #64748b;
+      --border-color: #e2e8f0;
+    }
+
+    body { 
+      font-family: 'Noto Sans JP', sans-serif; 
+      background-color: var(--bg-deep);
+      color: var(--text-main);
+      margin: 0;
+      font-style: normal !important;
+      overflow-x: hidden;
+    }
+
+    * { font-style: normal !important; }
+    .font-mono { font-family: 'JetBrains Mono', monospace; }
+    
+    input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+    input[type=number] { -moz-appearance: textfield; }
+
+    input[type=range] { -webkit-appearance: none; background: transparent; }
+    input[type=range]::-webkit-slider-runnable-track { width: 100%; height: 6px; cursor: pointer; background: #e2e8f0; border-radius: 3px; border: 1px solid #cbd5e1; }
+    input[type=range]::-webkit-slider-thumb { height: 26px; width: 26px; border-radius: 50%; background: var(--accent); cursor: pointer; -webkit-appearance: none; margin-top: -11px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1); border: 2px solid white; }
+
+    .tactical-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+    }
+
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+
+    .roadmap-step {
+      position: relative;
+      padding-left: 20px;
+    }
+    .roadmap-step::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 5px;
+      bottom: -15px;
+      width: 2px;
+      background: #e2e8f0;
+    }
+    .roadmap-step:last-child::before {
+      display: none;
+    }
+    
+    .stepper-btn {
+      @apply w-10 h-10 flex items-center justify-center bg-white hover:bg-slate-100 active:scale-90 rounded-xl border border-slate-200 text-slate-400 shadow-sm transition-all;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel" data-type="module">
+    import React, { useState, useMemo, useEffect, useRef } from "react";
+    import { createRoot } from "react-dom/client";
+    import { 
+      Crosshair, Shield, Wind, Trash2, Plus as PlusIcon, Target, 
+      MapPin, Gauge, Navigation, ClipboardList, Camera, 
+      AlertTriangle, Code, Sliders, BookOpen, 
+      Minus as MinusIcon, ChevronRight, LayoutList, AlertOctagon
+    } from "lucide-react";
+
+    const LOFT_MAP = { "Wood": 12, "Hybrid": 20, "Iron": 34, "Wedge": 52, "Putter": 4 };
+
+    const INITIAL_CLUBS = [
+      { id: 1, name: "1W (ドライバー)", dist: 230, type: "Wood", loft: 10.5 },
+      { id: 2, name: "7I (アイアン)", dist: 150, type: "Iron", loft: 32 },
+      { id: 3, name: "PW (ウェッジ)", dist: 110, type: "Wedge", loft: 46 }
+    ];
+
+    const DEFAULT_LOGIC = {
+      dragCoefficient: 1.15,
+      elevationRatio: 1.25,
+      liftFactor: 1.40,
+      sideFriction: 0.12,
+      rollFactor: 0.15
+    };
+
+    const DEFAULT_PARS = [4,4,3,5,4,4,3,4,5, 4,3,4,5,4,4,3,5,4];
+
+    const localLoad = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
+    const localSave = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+
+    // 統一された数値入力ステッパー（囲いありデザイン）
+    const UnifiedStepper = ({ value, onChange, label, unit, step = 1, colorClass = "text-emerald-700" }) => (
+      <div className="flex flex-col p-3 bg-slate-50 border border-slate-200 rounded-2xl shadow-sm transition-all hover:border-slate-300">
+        <label className="text-[10px] text-slate-400 uppercase tracking-widest font-mono font-black mb-2 ml-1">
+          {label}
+        </label>
+        <div className="flex items-center gap-1.5">
+          <button 
+            onClick={() => onChange(Number((Number(value) - step).toFixed(2)))} 
+            className="stepper-btn"
+          >
+            <MinusIcon size={16} />
+          </button>
+          
+          <div className="flex-1 min-w-[80px] bg-white border border-slate-200 rounded-xl h-10 flex items-center justify-center relative shadow-inner overflow-hidden">
+            <input 
+              type="number" 
+              value={String(value)} 
+              onChange={e => onChange(parseFloat(e.target.value) || 0)} 
+              className={`w-full bg-transparent text-sm font-mono font-black text-center outline-none ${colorClass}`}
+            />
+            {unit && (
+              <span className="absolute right-1 text-[7px] text-slate-300 font-mono font-black uppercase pointer-events-none">
+                {String(unit)}
+              </span>
+            )}
+          </div>
+          
+          <button 
+            onClick={() => onChange(Number((Number(value) + step).toFixed(2)))} 
+            className={`stepper-btn ${colorClass}`}
+          >
+            <PlusIcon size={16} />
+          </button>
+        </div>
+      </div>
+    );
+
+    function App() {
+      const [tab, setTab] = useState("strategy");
+      const [toast, setToast] = useState("");
+      const [showResetConfirm, setShowResetConfirm] = useState(false);
+      const fileInputRef = useRef(null);
+      
+      const [clubs, setClubs] = useState(() => localLoad("tg_v14_clubs", INITIAL_CLUBS));
+      const [scores, setScores] = useState(() => localLoad("tg_v14_scores", Array(18).fill(null)));
+      const [putts, setPutts] = useState(() => localLoad("tg_v14_putts", Array(18).fill(null)));
+      const [shotLogs, setShotLogs] = useState(() => localLoad("tg_v14_shotlogs", []));
+      const [logicSettings, setLogicSettings] = useState(() => localLoad("tg_v14_logic", DEFAULT_LOGIC));
+      const [roundInfo, setRoundInfo] = useState(() => localLoad("tg_v14_round", { course: "", date: new Date().toISOString().split('T')[0], weather: "晴れ" }));
+      const [habits] = useState(() => localLoad("tg_v14_habits", { trajectory: 'mid', flight: 'straight' }));
+      
+      const [holeDist, setHoleDist] = useState(150);
+      const [height, setHeight] = useState(0);
+      const [windSpeed, setWindSpeed] = useState(0);
+      const [windDir, setWindDir] = useState("follow");
+      const [lieSlope, setLieSlope] = useState("flat");
+      const [sideSlope, setSideSlope] = useState("flat");
+      const [quickBias, setQuickBias] = useState(0);
+
+      const showToast = m => { setToast(String(m)); setTimeout(() => setToast(""), 3000); };
+
+      useEffect(() => {
+        localSave("tg_v14_clubs", clubs);
+        localSave("tg_v14_scores", scores);
+        localSave("tg_v14_putts", putts);
+        localSave("tg_v14_shotlogs", shotLogs);
+        localSave("tg_v14_logic", logicSettings);
+        localSave("tg_v14_round", roundInfo);
+      }, [clubs, scores, putts, shotLogs, logicSettings, roundInfo]);
+
+      const scoreStats = useMemo(() => {
+        const total = scores.reduce((a, s) => a + (Number(s) || 0), 0);
+        const puttsSum = putts.reduce((a, p) => a + (Number(p) || 0), 0);
+        const filled = scores.filter(s => s !== null && s !== "").length;
+        const parSum = DEFAULT_PARS.slice(0, filled).reduce((a, b) => a + b, 0);
+        return { total, puttsSum, diff: filled > 0 ? total - parSum : 0, filled };
+      }, [scores, putts]);
+
+      const tasAnalysis = useMemo(() => {
+        const calculateAdjusted = (dist, h, ws, wd, clubType = 'Iron') => {
+          let adjusted = Number(dist) + (Number(h) * logicSettings.elevationRatio);
+          const clubWindFactor = clubType === 'Wood' ? 1.25 : (clubType === 'Wedge' ? 0.85 : 1.0);
+          let windPower = Math.pow(Math.max(0, Number(ws)), 1.15);
+          let trajectoryK = habits.trajectory === 'high' ? logicSettings.liftFactor : (habits.trajectory === 'low' ? 0.75 : 1.0);
+          const windBase = wd === "follow" ? 1.8 : -2.8;
+          adjusted -= (windPower * windBase * trajectoryK * clubWindFactor * (logicSettings.dragCoefficient / 1.15));
+          if (lieSlope === "up") adjusted *= 1.10;
+          if (lieSlope === "down") adjusted *= 0.96;
+          return Math.round(adjusted);
+        };
+
+        const currentAdjustedDist = calculateAdjusted(holeDist, height, windSpeed, windDir);
+        const envPenalty = currentAdjustedDist - holeDist;
+        const sortedClubs = clubs.filter(c => c.type !== 'Putter').sort((a, b) => Math.abs(Number(a.dist) - currentAdjustedDist) - Math.abs(Number(b.dist) - currentAdjustedDist));
+        const bestClub = sortedClubs[0];
+        const isReachImpossible = currentAdjustedDist > (Number(bestClub?.dist) || 0);
+        const actualClubReach = bestClub ? Math.round(Number(bestClub.dist) - envPenalty) : 0;
+
+        let roadmap = [];
+        let remaining = Number(holeDist);
+        let shotCount = 0;
+        while (remaining >= 30 && shotCount < 5) {
+          shotCount++;
+          const tempAdjusted = calculateAdjusted(remaining, shotCount === 1 ? height : 0, windSpeed, windDir);
+          const currentEnvPenalty = tempAdjusted - remaining;
+          let club = clubs.filter(c => c.type !== 'Putter').sort((a, b) => Math.abs(Number(a.dist) - tempAdjusted) - Math.abs(Number(b.dist) - tempAdjusted))[0];
+          if (!club) break;
+          const actualShotCarry = Math.round(Number(club.dist) - currentEnvPenalty);
+          roadmap.push({ shot: shotCount, club: String(club.name), carry: actualShotCarry, remainBefore: Math.round(remaining) });
+          remaining = Math.max(0, remaining - actualShotCarry);
+        }
+        if (remaining > 2) { roadmap.push({ shot: ++shotCount, club: "Approach (寄せ)", carry: Math.round(remaining), remainBefore: Math.round(remaining) }); }
+        roadmap.push({ shot: ++shotCount, club: "Putter (Cup-in)", carry: 0, remainBefore: 0 });
+
+        const clubLoft = bestClub?.loft || LOFT_MAP[bestClub?.type || "Iron"] || 30;
+        const loftRad = clubLoft * (Math.PI / 180);
+        const slopeAngleRad = sideSlope === 'flat' ? 0 : 5 * (Math.PI / 180);
+        let lateralDeviation = Math.tan(slopeAngleRad) * Math.sin(loftRad) * currentAdjustedDist * logicSettings.sideFriction * 10;
+        if (sideSlope === 'down') lateralDeviation *= -1;
+        lateralDeviation += Number(quickBias);
+        
+        let aimMsg = "センター狙い";
+        if (lateralDeviation > 2) aimMsg = `${Math.abs(Math.round(lateralDeviation))}ヤード 右`;
+        else if (lateralDeviation < -2) aimMsg = `${Math.abs(Math.round(lateralDeviation))}ヤード 左`;
+
+        return { adjustedDist: currentAdjustedDist, envPenalty, actualClubReach, aimMsg, bestClub, roadmap, isReachImpossible };
+      }, [holeDist, height, windSpeed, windDir, lieSlope, sideSlope, clubs, habits, logicSettings, quickBias]);
+
+      const handleImageInput = (e) => {
+        const file = e.target.files[0];
+        if (file) {
+          const reader = new FileReader();
+          reader.onloadend = () => {
+             const log = {
+              id: Date.now(),
+              timestamp: new Date().toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+              club: String(tasAnalysis.bestClub?.name || "Unknown"),
+              targetDist: holeDist,
+              realDist: tasAnalysis.actualClubReach,
+              aim: String(tasAnalysis.aimMsg),
+              condition: { height, wind: `${windSpeed}m`, lie: lieSlope, side: sideSlope },
+              image: reader.result
+            };
+            setShotLogs(p => [log, ...p]);
+            showToast("地点データを保存しました");
+          };
+          reader.readAsDataURL(file);
+        }
+      };
+
+      const recordShot = () => {
+        const log = {
+          id: Date.now(),
+          timestamp: new Date().toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+          club: String(tasAnalysis.bestClub?.name || "Unknown"),
+          targetDist: holeDist,
+          realDist: tasAnalysis.actualClubReach,
+          aim: String(tasAnalysis.aimMsg),
+          condition: { height, wind: `${windSpeed}m`, lie: lieSlope, side: sideSlope },
+          image: null
+        };
+        setShotLogs(p => [log, ...p]);
+        showToast("地点データを保存しました");
+      };
+
+      return (
+        <div className="min-h-screen pb-20 select-none font-bold bg-slate-50 text-slate-900">
+          {toast && <div className="fixed top-24 left-1/2 -translate-x-1/2 z-[100] bg-emerald-600 text-white px-8 py-3 rounded-full text-xs font-black shadow-2xl animate-bounce">{toast}</div>}
+          
+          <header className="border-b border-slate-200 bg-white/95 backdrop-blur-md sticky top-0 z-50 shadow-sm">
+            <div className="max-w-4xl mx-auto px-6 h-16 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="p-1.5 bg-emerald-600 rounded-lg shadow-md"><Crosshair size={20} className="text-white" /></div>
+                <h1 className="text-base font-black tracking-widest uppercase font-mono italic text-slate-900">TAS GOLF</h1>
+              </div>
+              <nav className="flex gap-1 overflow-x-auto no-scrollbar">
+                {[{id:"strategy",l:"攻略"},{id:"logs",l:"履歴"},{id:"score",l:"スコア"},{id:"bag",l:"ギア"},{id:"settings",l:"ラボ"}].map(t => (
+                  <button key={t.id} onClick={() => setTab(t.id)} className={`text-[10px] font-black px-4 py-2 rounded-lg transition-all ${tab === t.id ? "bg-emerald-600 text-white shadow-md" : "text-slate-400 hover:text-slate-600"}`}>{t.l}</button>
+                ))}
+              </nav>
+            </div>
+          </header>
+
+          <main className="max-w-xl mx-auto px-6 py-6 space-y-6">
+            {tab === "strategy" && (
+              <div className="space-y-6 animate-in fade-in duration-500">
+                <section className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm">
+                  <div className="flex justify-between items-center mb-6">
+                    <h2 className="text-[9px] uppercase tracking-widest flex items-center gap-2 font-mono font-black text-slate-400"><Gauge size={14} className="text-emerald-500"/> Tactical Environment</h2>
+                  </div>
+                  <div className="space-y-8">
+                    <div className="space-y-4">
+                      <div className="flex justify-between items-end">
+                        <label className="text-xs font-black text-slate-500">ピンまでの距離</label>
+                        <span className="font-mono font-black text-4xl tracking-tighter text-emerald-600">{holeDist}<span className="text-xs ml-1 font-sans opacity-40">YD</span></span>
+                      </div>
+                      <input type="range" min="10" max="600" step="5" value={holeDist} onChange={e => setHoleDist(parseInt(e.target.value))} className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-emerald-600" />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-4">
+                      <UnifiedStepper 
+                        label="高低差 (Elevation)" 
+                        value={height} 
+                        onChange={setHeight} 
+                        unit="M" 
+                        colorClass="text-emerald-700" 
+                      />
+                      <div className="flex flex-col gap-2">
+                        <UnifiedStepper 
+                          label="風速 (Wind)" 
+                          value={windSpeed} 
+                          onChange={setWindSpeed} 
+                          unit="M/S" 
+                          colorClass="text-sky-600" 
+                        />
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button onClick={() => setWindDir("follow")} className={`py-2 rounded-lg text-[9px] font-black transition-all border ${windDir === "follow" ? "bg-sky-100 border-sky-400 text-sky-600 shadow-sm" : "bg-white border-slate-200 text-slate-400"}`}>追い風</button>
+                          <button onClick={() => setWindDir("against")} className={`py-2 rounded-lg text-[9px] font-black transition-all border ${windDir === "against" ? "bg-orange-100 border-orange-400 text-orange-600 shadow-sm" : "bg-white border-slate-200 text-slate-400"}`}>向かい風</button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-4 pt-4 border-t border-slate-100">
+                      <div className="space-y-2 p-1"><span className="text-[9px] text-slate-400 uppercase font-mono tracking-widest font-black ml-1 italic">傾斜 (前後)</span><div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200 shadow-inner">{['flat', 'up', 'down'].map(s => (<button key={s} onClick={() => setLieSlope(s)} className={`flex-1 py-3 text-[10px] rounded-lg transition-all font-black ${lieSlope === s ? "bg-white text-emerald-600 shadow-md border border-slate-200" : "text-slate-400"}`}>{s==='flat'?'平坦':s==='up'?'左足上':'左足下'}</button>))}</div></div>
+                      <div className="space-y-2 p-1"><span className="text-[9px] text-slate-400 uppercase font-mono tracking-widest font-black ml-1 italic">傾斜 (左右)</span><div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200 shadow-inner">{['flat', 'up', 'down'].map(s => (<button key={s} onClick={() => setSideSlope(s)} className={`flex-1 py-3 text-[10px] rounded-lg transition-all font-black ${sideSlope === s ? "bg-white text-emerald-600 shadow-md border border-slate-200" : "text-slate-400"}`}>{s==='flat'?'平坦':s==='up'?'つま上':'つま下'}</button>))}</div></div>
+                    </div>
+                  </div>
+                </section>
+
+                <section className={`bg-white border-2 ${tasAnalysis.isReachImpossible ? 'border-rose-400' : 'border-emerald-500'} rounded-[2.5rem] p-8 relative overflow-hidden shadow-xl`}>
+                  <div className="relative z-10 space-y-6">
+                    <div className="flex justify-between items-start">
+                      <div className="space-y-1">
+                        <h2 className="text-[9px] text-emerald-600 uppercase tracking-[0.3em] font-mono font-black">Ballistic Analysis</h2>
+                        <div className="flex items-baseline gap-2"><p className="text-4xl font-black tracking-tighter uppercase font-mono text-slate-900">{String(tasAnalysis.bestClub?.name || "---").split(" ")[0]}</p></div>
+                        <div className="mt-2 space-y-1">
+                          <div className="flex items-center gap-2"><span className="text-[9px] text-slate-500 uppercase font-mono font-black">Actual Reach:</span><span className={`text-xl font-mono font-black ${tasAnalysis.isReachImpossible ? 'text-rose-600' : 'text-emerald-600'}`}>{tasAnalysis.actualClubReach}YD</span></div>
+                          {tasAnalysis.isReachImpossible && <div className="text-rose-600 text-[10px] font-black uppercase flex items-center gap-1"><AlertOctagon size={12}/> OUT OF RANGE</div>}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-[9px] text-slate-500 uppercase tracking-widest font-mono font-bold block mb-1">Required Effort</span>
+                        <span className="text-4xl font-black font-mono tracking-tighter text-emerald-600">{tasAnalysis.adjustedDist}<span className="text-sm ml-1 font-sans opacity-50">YD</span></span>
+                        <p className="text-[8px] text-slate-400 font-mono uppercase tracking-widest mt-1">({holeDist}yd {tasAnalysis.envPenalty > 0 ? '+' : ''}{tasAnalysis.envPenalty})</p>
+                      </div>
+                    </div>
+
+                    <div className="p-4 rounded-2xl border bg-slate-50 border-slate-200 shadow-inner">
+                      <div className="flex justify-between items-center mb-2">
+                        <div className="flex items-center gap-2"><Sliders size={14} className="text-emerald-600" /><span className="text-[9px] text-slate-500 uppercase font-black tracking-widest">Today's Bias (即時弾道補正)</span></div>
+                        <button onClick={() => setQuickBias(0)} className="text-[8px] text-slate-500 uppercase font-black border border-slate-300 px-2 rounded bg-white shadow-sm">Reset</button>
+                      </div>
+                      <input type="range" min="-30" max="30" step="2" value={quickBias} onChange={e => setQuickBias(Number(e.target.value))} className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-emerald-600" />
+                      <div className="flex justify-between text-[8px] font-black uppercase tracking-tighter mt-1"><span className="text-rose-600">HOOK / DRAW</span><span className="text-slate-900 bg-white px-2 py-0.5 rounded border border-slate-200">{quickBias > 0 ? `+${quickBias}` : quickBias} YD</span><span className="text-sky-600">SLICE / FADE</span></div>
+                    </div>
+
+                    <div className="p-5 rounded-2xl border bg-slate-50 border-slate-200 space-y-4 shadow-inner">
+                      <div className="flex items-center gap-2 mb-2"><LayoutList size={14} className="text-emerald-600" /><span className="text-[9px] text-slate-500 uppercase font-black tracking-widest">Tactical Roadmap</span></div>
+                      <div className="space-y-4">
+                        {tasAnalysis.roadmap.map((step, idx) => (
+                          <div key={idx} className="roadmap-step flex justify-between items-center group">
+                            <div className="flex items-center gap-3">
+                              <span className="w-5 h-5 flex items-center justify-center rounded-md text-[9px] font-mono font-black border bg-white border-slate-200 text-emerald-700">{step.shot}</span>
+                              <div>
+                                <p className={`text-[11px] font-black ${step.club.includes('Putter') ? 'text-sky-600' : 'text-slate-900'}`}>{String(step.club)}</p>
+                                <p className="text-[8px] text-slate-400 uppercase font-mono tracking-tighter font-bold">Carry: {step.carry} yd / Remain: {step.remainBefore} yd</p>
+                              </div>
+                            </div>
+                            <ChevronRight size={12} className="text-slate-300" />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-4 pt-4">
+                      <div className="flex items-center gap-4 text-sm p-4 rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-sm"><Target size={20} className="shrink-0 text-rose-500 animate-pulse" /><span className="font-black text-xs md:text-sm">打ち出し： {String(tasAnalysis.aimMsg)}</span></div>
+                      <div className="grid grid-cols-2 gap-4">
+                        <button onClick={() => fileInputRef.current.click()} className="bg-emerald-600 hover:bg-emerald-500 text-white font-black py-5 rounded-2xl flex flex-col items-center justify-center gap-1 shadow-lg transition-all active:scale-95"><div className="flex items-center gap-2 text-xs"><Camera size={18} /><span>写真を撮って保存</span></div><span className="text-[8px] opacity-60 uppercase tracking-widest font-bold">Tactical Snapshot</span></button>
+                        <button onClick={() => recordShot()} className="bg-white hover:bg-slate-50 text-slate-900 font-black py-5 rounded-2xl flex items-center justify-center gap-2 transition-all text-xs active:scale-95 border border-slate-200 shadow-sm"><Navigation size={18} /><span>地点のみ保存</span></button>
+                      </div>
+                      <input type="file" accept="image/*" className="hidden" ref={fileInputRef} onChange={handleImageInput} capture="environment" />
+                    </div>
+                  </div>
+                </section>
+              </div>
+            )}
+
+            {tab === "logs" && (
+              <div className="space-y-6 animate-in fade-in duration-500 font-black">
+                <header className="px-2 flex justify-between items-center"><h2 className="text-[10px] text-slate-500 tracking-widest uppercase flex items-center gap-2 font-mono font-black"><ClipboardList size={14} className="text-emerald-600"/> Intelligence Log</h2></header>
+                {shotLogs.length === 0 ? <div className="py-20 text-center text-slate-400 text-xs italic font-bold">No Records.</div> : 
+                  <div className="space-y-6">
+                    {shotLogs.map((log) => (
+                      <div key={log.id} className="bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-sm">
+                        <div className="p-6">
+                          {log.image && (
+                            <div className="mb-4">
+                              <img src={String(log.image)} className="w-full h-48 object-cover rounded-xl border border-slate-100" alt="Shot" />
+                            </div>
+                          )}
+                          <div className="flex justify-between items-start mb-4">
+                            <div className="space-y-1">
+                              <span className="text-[9px] text-emerald-600 font-mono font-black uppercase tracking-widest">{String(log.timestamp)}</span>
+                              <h3 className="text-lg font-black text-slate-900">{String(log.club)}</h3>
+                            </div>
+                            <div className="text-right">
+                              <span className="text-[10px] text-emerald-700 font-mono font-black">{log.realDist}YD</span>
+                            </div>
+                          </div>
+                          <div className="flex justify-between items-center pt-4 border-t border-slate-100">
+                            <span className="text-[9px] text-slate-400 uppercase font-mono">{String(log.condition.lie)} / {String(log.condition.wind)}</span>
+                            <button onClick={() => setShotLogs(p => p.filter(l => l.id !== log.id))} className="text-slate-300 hover:text-rose-500 p-2">
+                              <Trash2 size={16} />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                }
+              </div>
+            )}
+
+            {tab === "score" && (
+              <div className="space-y-6 animate-in fade-in duration-300 font-black">
+                <section className="bg-white border border-slate-200 rounded-3xl p-8 shadow-sm">
+                  <h2 className="text-[10px] text-slate-400 uppercase tracking-widest mb-6 flex items-center gap-2 font-mono font-bold"><MapPin size={14} className="text-emerald-600"/> Round Profile</h2>
+                  <div className="space-y-4">
+                    <input type="text" value={String(roundInfo.course)} onChange={e => setRoundInfo({...roundInfo, course: e.target.value})} placeholder="コース名" className="w-full bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs font-black shadow-inner outline-none text-slate-900" />
+                    <div className="grid grid-cols-2 gap-4">
+                      <input type="date" value={String(roundInfo.date)} onChange={e => setRoundInfo({...roundInfo, date: e.target.value})} className="w-full bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs font-black shadow-inner outline-none text-slate-900" />
+                      <select value={String(roundInfo.weather)} onChange={e => setRoundInfo({...roundInfo, weather: e.target.value})} className="w-full bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs font-black shadow-inner outline-none text-slate-900">
+                        <option>晴れ</option><option>曇り</option><option>雨</option><option>強風</option>
+                      </select>
+                    </div>
+                  </div>
+                </section>
+                <section className="p-10 rounded-[2.5rem] border bg-white text-center shadow-lg border-slate-200">
+                  <p className="text-[10px] text-slate-400 uppercase tracking-[0.3em] font-mono mb-2">Total Score</p>
+                  <p className="text-7xl font-black tracking-tighter text-slate-900">{scoreStats.total || "--"}</p>
+                  <p className="text-xs text-emerald-600 font-black mt-2 italic font-mono tracking-tighter">({scoreStats.puttsSum} Putts)</p>
+                </section>
+                <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-sm">
+                  <table className="w-full text-[10px] text-center">
+                    <thead className="bg-slate-50 text-slate-500 font-mono uppercase tracking-widest border-b border-slate-200"><tr><th className="py-4">H</th><th className="py-4">P</th><th className="py-4">S</th><th className="py-4">P</th></tr></thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {DEFAULT_PARS.map((par, i) => (
+                        <tr key={i}>
+                          <td className="py-4 text-slate-400">{i+1}</td>
+                          <td className="py-4 text-slate-400 font-black">{par}</td>
+                          <td className="py-2"><input type="number" value={scores[i] || ""} onChange={e => { const ns = [...scores]; ns[i] = e.target.value; setScores(ns); }} className="w-12 h-10 border border-slate-200 rounded-lg text-center text-sm font-black outline-none bg-white text-emerald-600" /></td>
+                          <td className="py-2"><input type="number" value={putts[i] || ""} onChange={e => { const np = [...putts]; np[i] = e.target.value; setPutts(np); }} className="w-10 h-10 border border-slate-200 rounded-lg text-center text-[10px] outline-none bg-white text-slate-400" /></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {tab === "bag" && (
+              <div className="space-y-6 animate-in fade-in duration-300 font-bold">
+                <section className="bg-white border border-slate-200 rounded-3xl p-6 shadow-sm">
+                  <div className="flex justify-between items-center mb-8">
+                    <h2 className="text-[10px] text-slate-400 uppercase tracking-widest flex items-center gap-2 font-mono font-black"><Shield size={14} className="text-emerald-600"/> Gear Arsenal</h2>
+                    <button onClick={() => setClubs([...clubs, { id: Date.now(), name: "NEW CLUB", dist: 100, type: "Iron", loft: 30 }])} className="p-2.5 bg-emerald-600 text-white rounded-xl shadow-lg"><PlusIcon size={20}/></button>
+                  </div>
+                  <div className="space-y-4">
+                    {clubs.map((club) => (
+                      <div key={club.id} className="p-5 rounded-2xl group bg-slate-50 border border-slate-200 relative">
+                        <div className="flex justify-between mb-4">
+                          <input value={String(club.name)} onChange={e => setClubs(clubs.map(c => c.id === club.id ? {...c, name: e.target.value} : c))} className="bg-transparent text-sm font-black uppercase outline-none text-slate-900 focus:text-emerald-600" />
+                          <button onClick={() => setClubs(p => p.filter(c => c.id !== club.id))} className="text-slate-300 hover:text-rose-500 transition-colors"><Trash2 size={16}/></button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-4">
+                           <UnifiedStepper label="標準飛距離" value={club.dist} onChange={val => setClubs(clubs.map(c => c.id === club.id ? {...c, dist: val} : c))} unit="YD" />
+                           <UnifiedStepper label="ロフト" value={club.loft} onChange={val => setClubs(clubs.map(c => c.id === club.id ? {...c, loft: val} : c))} unit="°" colorClass="text-sky-700" />
+                        </div>
+                        <div className="mt-4 flex gap-2 overflow-x-auto no-scrollbar">
+                           {['Wood','Hybrid','Iron','Wedge'].map(t => (
+                             <button key={t} onClick={() => setClubs(clubs.map(c => c.id === club.id ? {...c, type: t} : c))} className={`text-[8px] px-3 py-1 rounded-full font-black tracking-widest transition-all ${club.type === t ? 'bg-emerald-600 text-white' : 'bg-white border border-slate-200 text-slate-400'}`}>{t}</button>
+                           ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </div>
+            )}
+
+            {tab === "settings" && (
+              <div className="space-y-6 animate-in fade-in duration-500 font-bold">
+                <section className="bg-white border border-slate-200 rounded-3xl p-8 shadow-sm">
+                  <h2 className="text-[10px] text-slate-400 uppercase tracking-widest mb-10 flex items-center gap-2 font-mono font-black"><Code size={14} className="text-emerald-600"/> Ballistic Lab Settings</h2>
+                  <div className="space-y-12">
+                    <UnifiedStepper label="風の抵抗係数 (Drag)" value={logicSettings.dragCoefficient} onChange={val => setLogicSettings({...logicSettings, dragCoefficient: val})} step={0.05} />
+                    <UnifiedStepper label="球の浮力係数 (Lift)" value={logicSettings.liftFactor} onChange={val => setLogicSettings({...logicSettings, liftFactor: val})} step={0.05} />
+                    <div className="grid grid-cols-2 gap-8">
+                      <UnifiedStepper label="高低差補正比 (Elevation)" value={logicSettings.elevationRatio} onChange={val => setLogicSettings({...logicSettings, elevationRatio: val})} step={0.01} />
+                      <UnifiedStepper label="傾斜摩擦係数 (Friction)" value={logicSettings.sideFriction} onChange={val => setLogicSettings({...logicSettings, sideFriction: val})} step={0.01} />
+                    </div>
+                    <button onClick={() => setShowResetConfirm(true)} className="w-full py-4 text-[10px] font-black text-rose-500 border border-rose-200 rounded-xl hover:bg-rose-50 transition-all uppercase tracking-widest">FACTORY RESET</button>
+                  </div>
+                </section>
+                
+                <section className="rounded-3xl p-8 space-y-6 shadow-sm border bg-slate-50 border-slate-200">
+                  <h3 className="text-[12px] font-black text-emerald-600 flex items-center gap-2 uppercase tracking-widest"><BookOpen size={18} /> Technical Ballistics Log</h3>
+                  <div className="space-y-6 text-[11px] leading-relaxed font-black text-slate-600">
+                    <div className="p-4 bg-white rounded-xl border border-slate-200 shadow-sm">
+                      <h4 className="text-slate-900 mb-2 border-b border-slate-100 pb-1 uppercase tracking-tighter">1. 空力抵抗と風の非線形計算 (Aerodynamics)</h4>
+                      <p>{'● 計算式: $P_w = V_w^{1.15}$'}</p>
+                      <p>{'● 内部処理: 風速 $V_w$ をそのまま使わず、空気抵抗の非線形性を考慮した 1.15 乗の値を計算ベース（$P_w$）として採用。向かい風時は $P_w \\times 2.8$、追い風時は $P_w \\times 1.8$ の比率で距離を増減させます。'}</p>
+                    </div>
+                    <div className="p-4 bg-white rounded-xl border border-slate-200 shadow-sm">
+                      <h4 className="text-slate-900 mb-2 border-b border-slate-100 pb-1 uppercase tracking-tighter">2. 高低差の実効ヤード換算 (Elevation Conversion)</h4>
+                      <p>{'● 計算式: $AdjYD = H(m) \\times Ratio$'}</p>
+                      <p>{'● 内部処理: 単なる三角法ではなく、着弾角の急峻化に伴う「ランの減少」を考慮。デフォルトの 1.25 倍は、1mの打ち上げに対して 1yd のキャリー減 ＋ 0.25yd のラン減をモデル化しています。'}</p>
+                    </div>
+                    <div className="p-4 bg-white rounded-xl border border-slate-200 shadow-sm">
+                      <h4 className="text-slate-900 mb-2 border-b border-slate-100 pb-1 uppercase tracking-tighter">3. 揚力係数と滞空時間 (Lift & Airtime)</h4>
+                      <p>{'● 内部処理: 高弾道設定の場合、滞空時間が増大。これに伴い風の抵抗を受ける時間も増えるため、Drag係数を自動的に $LiftFactor$ 倍に増幅させ、風に流されやすい弾道を計算します。'}</p>
+                    </div>
+                    <div className="p-4 bg-white rounded-xl border border-slate-200 shadow-sm">
+                      <h4 className="text-slate-900 mb-2 border-b border-slate-100 pb-1 uppercase tracking-tighter">4. 傾斜によるスピン軸の傾き (Side Spin Bias)</h4>
+                      <p>{'● 計算式: $Dev = \\tan(\\theta_{slope}) \\times \\sin(\\theta_{loft}) \\times D_{dist} \\times Friction \\times 10$'}</p>
+                      <p>{'● 内部処理: 傾斜角 $\\theta_{slope}$ とクラブのロフト角 $\\theta_{loft}$ から、ボールのスピン軸が物理的にどの程度傾くかを算出。ロフトが大きいほど（Wedge等）、傾斜の影響によるサイドスピン（曲がり）が顕著になる物理特性を再現しています。'}</p>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            )}
+          </main>
+          
+          {showResetConfirm && (
+            <div className="fixed inset-0 z-[200] flex items-center justify-center p-6 bg-slate-900/40 backdrop-blur-sm">
+              <div className="bg-white p-8 rounded-3xl w-full max-w-xs shadow-2xl text-center border-none">
+                <AlertTriangle size={48} className="mx-auto text-rose-500 mb-4" />
+                <h3 className="text-lg font-black mb-2 text-slate-900">初期化の確認</h3>
+                <div className="flex flex-col gap-2 mt-6">
+                  <button onClick={() => { setLogicSettings(DEFAULT_LOGIC); setShowResetConfirm(false); showToast("初期化完了"); }} className="w-full bg-rose-500 py-4 rounded-xl font-black text-white shadow-lg">実行</button>
+                  <button onClick={() => setShowResetConfirm(false)} className="w-full bg-slate-100 py-3 rounded-xl font-bold text-slate-400">戻る</button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const container = document.getElementById("root");
+    const root = createRoot(container);
+    root.render(<App />);
+  </script>
+</body>
+</html>
